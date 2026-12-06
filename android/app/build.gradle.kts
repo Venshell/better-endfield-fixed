@@ -235,6 +235,20 @@ fun signingCheckTask(name: String, buildType: String) = tasks.register(name) {
             "the $buildType signing identity is unusable, missing " +
                 "${missing.joinToString(", ")}. $remedy"
         }
+        if (buildType == "release") {
+            val debugStore = signingStoreFile("debug")?.canonicalFile
+            val releaseStore = storeFile?.canonicalFile
+            check(debugStore == null || releaseStore == null || debugStore != releaseStore) {
+                "release signing must not use the public debug keystore. " +
+                    "Debug builds are not for GitHub Releases or any public distribution."
+            }
+            check(signingProperty("release", "keyAlias") != "bemdebug") {
+                "release signing must not use the debug key alias bemdebug."
+            }
+            check(signingProperty("debug", "storePassword") != signingProperty("release", "storePassword")) {
+                "release signing must not reuse the public debug keystore password."
+            }
+        }
     }
 }
 
@@ -399,6 +413,7 @@ val verifyReleaseEntryPoints by tasks.registering {
             "Ldev/betterendfield/next/ModuleApplication;",
             "Ldev/betterendfield/next/MainActivity;",
             "Ldev/betterendfield/next/BemInstallActivity;",
+            "Ldev/betterendfield/next/FrameworkBootstrapService;",
             // The overlay's settings channel. The framework instantiates this
             // one by name from the game process' call(), so a renamed provider
             // is not a shrinking win but a ClassNotFoundException at the point

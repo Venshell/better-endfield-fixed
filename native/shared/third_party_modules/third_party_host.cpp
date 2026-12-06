@@ -22,8 +22,13 @@
 #include <thread>
 #include <stdexcept>
 #include <cctype>
+#include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <climits>
+#if defined(__ANDROID__)
+#include <sys/un.h>
+#endif
 namespace BetterEndfieldNext::ThirdParty {
 namespace {
 using J=nlohmann::json;
@@ -42,10 +47,80 @@ bool Id(const std::string& id){if(id.empty() || id.size()>96 || !std::isalnum(st
 std::filesystem::path Child(const std::filesystem::path& root,const std::string& relative){Require(!relative.empty() && relative.find('\\')==relative.npos && relative.find(':')==relative.npos && relative.find('\0')==relative.npos,"Invalid package-relative path");auto path=UtfPath(relative);Require(!path.is_absolute(),"Absolute package library path");for(const auto& part:path)Require(part!="."&&part!=".."&&!part.empty(),"Invalid package path segment");auto base=std::filesystem::weakly_canonical(root);auto candidate=std::filesystem::weakly_canonical(base/path);auto rel=candidate.lexically_relative(base);Require(!rel.empty()&&!rel.is_absolute()&&*rel.begin()!="..","Library escapes module generation");Require(std::filesystem::is_regular_file(candidate),"Native module library is missing");return candidate;}
 J Parse(const std::string& data){Require(data.size()<=kLimit,"JSON exceeds limit");try{return J::parse(data);}catch(const J::parse_error&){throw std::runtime_error("Invalid module JSON");}}
 bool ConstantEqual(const std::string& a,const std::string& b){size_t diff=a.size()^b.size();for(size_t i=0;i<(std::max)(a.size(),b.size());++i)diff|=(i<a.size()?a[i]:0)^(i<b.size()?b[i]:0);return diff==0;}
+struct Sha256 {
+    uint32_t s[8]{0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+    uint64_t bits=0; uint8_t buf[64]{}; size_t n=0;
+    static uint32_t R(uint32_t x,uint32_t c){return (x>>c)|(x<<(32-c));}
+    void block(const uint8_t* p){
+        static const uint32_t k[64]={
+            0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+            0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+            0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+            0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+            0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+            0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+            0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+            0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+        uint32_t w[64];
+        for(int i=0;i<16;++i) w[i]=(uint32_t)p[i*4]<<24|(uint32_t)p[i*4+1]<<16|(uint32_t)p[i*4+2]<<8|p[i*4+3];
+        for(int i=16;i<64;++i){
+            uint32_t s0=R(w[i-15],7)^R(w[i-15],18)^(w[i-15]>>3);
+            uint32_t s1=R(w[i-2],17)^R(w[i-2],19)^(w[i-2]>>10);
+            w[i]=w[i-16]+s0+w[i-7]+s1;
+        }
+        uint32_t a=s[0],b=s[1],c=s[2],d=s[3],e=s[4],f=s[5],g=s[6],h=s[7];
+        for(int i=0;i<64;++i){
+            uint32_t S1=R(e,6)^R(e,11)^R(e,25);
+            uint32_t ch=(e&f)^(~e&g);
+            uint32_t t1=h+S1+ch+k[i]+w[i];
+            uint32_t S0=R(a,2)^R(a,13)^R(a,22);
+            uint32_t maj=(a&b)^(a&c)^(b&c);
+            h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+S0+maj;
+        }
+        s[0]+=a;s[1]+=b;s[2]+=c;s[3]+=d;s[4]+=e;s[5]+=f;s[6]+=g;s[7]+=h;
+    }
+    void update_raw(const void* data,size_t len){
+        const auto* p=static_cast<const uint8_t*>(data);
+        while(len){
+            size_t take=(std::min)(len,size_t(64)-n);
+            std::memcpy(buf+n,p,take); n+=take; p+=take; len-=take;
+            if(n==64){block(buf); n=0;}
+        }
+    }
+    void update(const void* data,size_t len){bits+=uint64_t(len)*8; update_raw(data,len);}
+    std::string hex() const {
+        Sha256 copy=*this; uint8_t one=0x80; copy.update_raw(&one,1);
+        uint8_t zero=0; while(copy.n!=56) copy.update_raw(&zero,1);
+        uint8_t be[8]; for(int i=0;i<8;++i) be[i]=uint8_t(bits>>((7-i)*8));
+        std::memcpy(copy.buf+copy.n,be,8); copy.block(copy.buf);
+        static const char* digits="0123456789abcdef";
+        std::string out(64,' ');
+        for(int i=0;i<8;++i) for(int b=0;b<4;++b){uint8_t v=uint8_t(copy.s[i]>>((3-b)*8)); out[i*8+b*2]=digits[v>>4]; out[i*8+b*2+1]=digits[v&15];}
+        return out;
+    }
+};
+bool Sha256SelfCheck(){
+    Sha256 empty,abc; abc.update("abc",3);
+    return empty.hex()=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        && abc.hex()=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+}
+std::string Sha256Bytes(const void* data,size_t len){Sha256 hash; if(len) hash.update(data,len); return hash.hex();}
+std::string Sha256File(const std::filesystem::path& path){
+    std::ifstream in(path,std::ios::binary); Require(bool(in),"Native module library cannot be hashed");
+    Sha256 hash; char buffer[8192];
+    while(in){in.read(buffer,sizeof(buffer)); auto count=in.gcount(); if(count>0) hash.update(buffer,static_cast<size_t>(count));}
+    Require(!in.bad(),"Native module library cannot be hashed");
+    return hash.hex();
+}
+// Abstract socket names can be visible to other processes. Hash the bearer token
+// so the name is not itself a credential. HTTP authorization still requires the token.
+#if defined(__ANDROID__)
+std::string BridgeName(const std::string& token){return "be"+Sha256Bytes(token.data(),token.size());}
+#endif
 }
 struct ThirdPartyHost::Impl {
     struct Module {
-        Impl* owner=nullptr;std::string id,directory,configuration="{}",generation,status="disabled",error;
+        Impl* owner=nullptr;std::string id,directory,configuration="{}",generation,status="disabled",error,librarySha;
         bool requested=false,active=false,pinned=false,restart=false;
         void* library=nullptr;const BE_ThirdPartyModuleV1* api=nullptr;
         BE_ThirdPartyHostV1 host{};
@@ -80,6 +155,7 @@ struct ThirdPartyHost::Impl {
     static void AddEvent(Module& module,J event){auto size=event.dump().size();if(size>kLimit)return;std::lock_guard lock(module.eventsMutex);while(!module.events.empty()&&(module.events.size()>=256||module.eventBytes+size>2*kLimit)){module.eventBytes-=module.events.front().dump().size();module.events.pop_front();}module.eventBytes+=size;module.events.push_back(std::move(event));}
     static BE_Result BE_CALL Reply(void* context,const char* request,BE_Result result,const char* json){try{auto* m=static_cast<Module*>(context);if(!m||!request||std::strlen(request)>128||!json)return BE_Result_InvalidArgument;AddEvent(*m,{{"kind","reply"},{"request_id",request},{"result",result},{"body",Parse(json)}});return BE_Result_Ok;}catch(...){return BE_Result_InvalidArgument;}}
     static BE_Result BE_CALL Emit(void* context,const char* json){try{auto* m=static_cast<Module*>(context);if(!m||!json)return BE_Result_InvalidArgument;AddEvent(*m,{{"kind","event"},{"body",Parse(json)}});return BE_Result_Ok;}catch(...){return BE_Result_InvalidArgument;}}
+    // shutdown stops callbacks only. A loaded library stays mapped until the process exits.
     void Disable(Module& module){if(module.active){module.active=false;try{if(module.api->shutdown)module.api->shutdown();}catch(...){module.error="Module shutdown threw an exception";}if(hooks&&hooks->disable_module)hooks->disable_module(hooks->context,module.id.c_str());}module.status="disabled";}
     void Configure(const J& index,bool initial){
         Require(index.is_object()&&index.value("schema",0)==1&&index.at("modules").is_array()&&index.at("modules").size()<=128,"Invalid third-party index");
@@ -97,10 +173,13 @@ struct ThirdPartyHost::Impl {
             auto& m=*entry;order.push_back(id);
             const auto directory=record.at("directory").get<std::string>();const auto generation=record.value("generation",directory);
             const auto config=record.value("configuration",J::object());Require(config.is_object(),"Module configuration must be an object");const auto encoded=config.dump();
+            const auto librarySha=record.value("library_sha256",std::string{});
+            if(!librarySha.empty()) Require(librarySha.size()==64&&std::all_of(librarySha.begin(),librarySha.end(),[](unsigned char c){return std::isxdigit(c)!=0;}),"Invalid native module hash");
             const bool enabled=record.value("enabled",false);
             if(record.contains("preparation_error") && m.active){m.restart=true;m.error=record.at("preparation_error").get<std::string>()+"; previous module retained";continue;}
             if(m.pinned && (m.directory!=directory || m.generation!=generation)){m.restart=true;m.error="Installed module generation changed; restart required";m.requested=enabled;continue;}
             if(m.directory!=directory)m.directory=directory;if(m.generation!=generation)m.generation=generation;m.requested=enabled;
+            m.librarySha=librarySha;
             if(record.contains("preparation_error")){m.status="failed";m.error=record.at("preparation_error").get<std::string>();}
             if(m.configuration!=encoded){m.configuration=encoded;if(m.active&&enabled&&m.api->configuration_changed){auto result=m.api->configuration_changed(encoded.c_str());if(result!=BE_Result_Ok){m.error="Configuration callback rejected update";}}}
         }
@@ -131,7 +210,10 @@ struct ThirdPartyHost::Impl {
         for(const auto& id:order){auto& m=*modules.at(id);if(m.status=="waiting_dependencies")m.error="Missing, disabled, failed, or cyclic module dependency";}
     }
     void Load(Module& module){
-        if(!module.library){const auto manifest=Parse(Read(UtfPath(module.directory)/"module.json"));const auto library=Child(UtfPath(module.directory),manifest.at("libraries").at(platform).get<std::string>());
+        const auto manifest=Parse(Read(UtfPath(module.directory)/"module.json"));const auto library=Child(UtfPath(module.directory),manifest.at("libraries").at(platform).get<std::string>());
+        Require(module.librarySha.size()==64,"Native module hash is missing");
+        Require(ConstantEqual(Sha256File(library),module.librarySha),"Native module hash does not match");
+        if(!module.library){
 #ifdef _WIN32
             Require(library.extension()==L".dll","Windows module must be a DLL");module.library=LoadLibraryExW(library.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
             Require(module.library,"Native module library failed to load");auto entry=reinterpret_cast<BE_GetThirdPartyModuleV1Fn>(GetProcAddress(static_cast<HMODULE>(module.library),BETTER_ENDFIELD_THIRD_PARTY_ENTRY_V1));
@@ -196,7 +278,17 @@ ThirdPartyHost::ThirdPartyHost():impl_(std::make_unique<Impl>()){}
 ThirdPartyHost::~ThirdPartyHost(){Stop();}
 bool ThirdPartyHost::Start(const std::filesystem::path& index,const std::string& platform,Log log,const BE_HostApiV1* runtime,const BE_HookChainApiV1* hooks){
     auto& s=*impl_;if(s.worker.joinable())return false;s.indexPath=index;s.platform=platform;s.log=std::move(log);s.runtime=runtime;s.hooks=hooks;
-    if(!std::filesystem::is_regular_file(index))return false;try{auto initial=Parse(Read(index));Require(initial.value("schema",0)==1,"Unknown runtime index schema");const auto port=initial.at("port").get<uint32_t>();Require(port>=1024&&port<=65535,"Invalid localhost port");s.port=static_cast<uint16_t>(port);s.token=initial.at("token").get<std::string>();Require(s.token.size()>=32&&s.token.size()<=128&&std::all_of(s.token.begin(),s.token.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),"Invalid localhost credential");
+    if(!std::filesystem::is_regular_file(index))return false;try{auto initial=Parse(Read(index));Require(initial.value("schema",0)==1,"Unknown runtime index schema");const auto port=initial.at("port").get<uint32_t>();Require(port>=1024&&port<=65535,"Invalid localhost port");s.port=static_cast<uint16_t>(port);s.token=initial.at("token").get<std::string>();Require(s.token.size()>=32&&s.token.size()<=128&&std::all_of(s.token.begin(),s.token.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}),"Invalid localhost credential");Require(Sha256SelfCheck(),"SHA-256 self-check failed");
+#if defined(__ANDROID__)
+        // The settings app and the game have different UIDs, so a mode 0600 socket in
+        // either private directory is unreachable to the other. An abstract name derived
+        // from the token avoids TCP cleartext and the bind-after-release port race.
+        const auto name=BridgeName(s.token);Require(name.size()+1<sizeof(sockaddr_un::sun_path),"Module bridge name is too long");
+        s.listener=socket(AF_UNIX,SOCK_STREAM,0);Require(s.listener!=kInvalid,"Socket creation failed");
+        sockaddr_un address{};address.sun_family=AF_UNIX;address.sun_path[0]='\0';std::memcpy(address.sun_path+1,name.data(),name.size());
+        const socklen_t length=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+name.size());
+        Require(bind(s.listener,reinterpret_cast<sockaddr*>(&address),length)==0&&listen(s.listener,8)==0,"Module bridge socket unavailable");
+#else
 #ifdef _WIN32
         WSADATA ws{};Require(WSAStartup(MAKEWORD(2,2),&ws)==0,"Socket initialization failed");
 #endif
@@ -204,7 +296,9 @@ bool ThirdPartyHost::Start(const std::filesystem::path& index,const std::string&
 #if !defined(_WIN32)
         int reuse=1;setsockopt(s.listener,SOL_SOCKET,SO_REUSEADDR,&reuse,sizeof(reuse));
 #endif
-        sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(s.port);Require(bind(s.listener,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0&&listen(s.listener,8)==0,"Localhost module port unavailable");s.stamp=std::filesystem::last_write_time(index);s.stopping=false;s.worker=std::thread([&s,initial=std::move(initial)]{s.Loop(initial);});return true;
+        sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(s.port);Require(bind(s.listener,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0&&listen(s.listener,8)==0,"Localhost module port unavailable");
+#endif
+        s.stamp=std::filesystem::last_write_time(index);s.stopping=false;s.worker=std::thread([&s,initial=std::move(initial)]{s.Loop(initial);});return true;
     }catch(const std::exception& error){if(s.listener!=kInvalid){Close(s.listener);s.listener=kInvalid;}if(s.log)s.log("third-party",error.what());return false;}
 }
 bool ThirdPartyHost::UpdateIndex(const std::string& json){if(json.size()>kLimit||!impl_->worker.joinable())return false;try{Parse(json);}catch(...){return false;}std::lock_guard lock(impl_->updateMutex);impl_->pending=json;return true;}

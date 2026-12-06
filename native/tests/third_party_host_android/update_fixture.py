@@ -1,4 +1,5 @@
 """Exercise native index receipts and pinned binary updates on a host build."""
+import hashlib
 import json
 import pathlib
 import shutil
@@ -62,7 +63,8 @@ def check(host_exe: pathlib.Path, module_library: pathlib.Path) -> None:
             (first / "module.json").write_text(json.dumps({"format": 1, "abi": 1,
                 "id": "fixture.native", "libraries": {"android-arm64": "module.dll"}}), encoding="utf-8")
             record = {"id": "fixture.native", "directory": str(first),
-                      "generation": str(uuid.uuid4()), "configuration": {}, "enabled": True}
+                      "generation": str(uuid.uuid4()), "configuration": {}, "enabled": True,
+                      "library_sha256": hashlib.sha256((first / "module.dll").read_bytes()).hexdigest()}
             first_a = publish([record])
             assert first_a["accepted"] is True
             assert status()["modules"][0]["status"] == "ready", status()
