@@ -125,10 +125,13 @@ def main():
     activity = app.find("activity[@" + namespace + "name='.FrameworkBootstrapActivity']")
     receiver = app.find("receiver[@" + namespace + "name='.ModulePackageReplacedReceiver']")
     assert activity is not None and receiver is not None
-    for name, value in {"exported": "true", "excludeFromRecents": "true", "noHistory": "true",
+    for name, value in {"exported": "false", "excludeFromRecents": "true", "noHistory": "true",
                         "taskAffinity": "", "theme": "@android:style/Theme.Translucent.NoTitleBar"}.items():
         assert activity.get(namespace + name) == value, f"Bootstrap activity changed {name} boundary"
-    assert not activity.findall("intent-filter"), "Bootstrap is explicit-only, without external data routing"
+    service = app.find("service[@" + namespace + "name='.FrameworkBootstrapService']")
+    assert service is not None and service.get(namespace + "exported") == "true", "Visible game binds the bootstrap service"
+    assert not activity.findall("intent-filter"), "Bootstrap activity has no external data routing"
+    assert not service.findall("intent-filter"), "Bootstrap service is explicit-only"
     assert receiver.get(namespace + "exported") == "false", "Update receiver must not accept external callers"
     assert [action.get(namespace + "name") for action in receiver.findall("intent-filter/action")] == [
         "android.intent.action.MY_PACKAGE_REPLACED"], "Update receiver accepted an unrelated broadcast"

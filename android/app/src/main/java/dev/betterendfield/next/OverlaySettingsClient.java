@@ -1,18 +1,26 @@
 package dev.betterendfield.next;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -107,14 +115,42 @@ final class OverlaySettingsClient {
     private static boolean foreground(Activity activity) {return usable(activity) && activity.hasWindowFocus();}
     private static boolean bootstrap(Context app,Activity activity) {
         if(!foreground(activity)) return false;
-        try {
-            Bundle reply=app.getContentResolver().call(
-                    Uri.parse("content://"+OverlaySettingsProvider.AUTHORITY),"bootstrap",null,null);
-            return reply!=null && reply.getBoolean("ok");
-        } catch(RuntimeException unavailable) {
-            android.util.Log.w("BetterEndfield.Overlay","framework bootstrap unavailable");
-            return false;
-        }
+        AtomicBoolean accepted=new AtomicBoolean();
+        CountDownLatch done=new CountDownLatch(1);
+        new Handler(Looper.getMainLooper()).post(()->{
+            if(!foreground(activity)) { done.countDown(); return; }
+            AtomicBoolean released=new AtomicBoolean();
+            ServiceConnection connection=new ServiceConnection() {
+                private void finish(boolean ok) {
+                    if(!released.compareAndSet(false,true)) return;
+                    accepted.set(ok);
+                    try { app.unbindService(this); } catch(RuntimeException ignored) {}
+                    done.countDown();
+                }
+                @Override public void onServiceConnected(ComponentName name,IBinder service) {
+                    boolean started=false;
+                    try { started=IFrameworkBootstrap.Stub.asInterface(service).resume(); }
+                    catch(RemoteException error) { started=false; }
+                    finish(started);
+                }
+                @Override public void onServiceDisconnected(ComponentName name) { finish(false); }
+                @Override public void onNullBinding(ComponentName name) { finish(false); }
+                @Override public void onBindingDied(ComponentName name) { finish(false); }
+            };
+            try {
+                int flags=Context.BIND_AUTO_CREATE;
+                if(Build.VERSION.SDK_INT>=34) flags|=Context.BIND_ALLOW_ACTIVITY_STARTS;
+                Intent intent=new Intent().setClassName(RuntimeBootstrap.MODULE_PACKAGE,
+                        RuntimeBootstrap.MODULE_PACKAGE+".FrameworkBootstrapService");
+                if(!app.bindService(intent,connection,flags)) done.countDown();
+            } catch(RuntimeException unavailable) {
+                android.util.Log.w("BetterEndfield.Overlay","framework bootstrap unavailable");
+                done.countDown();
+            }
+        });
+        try { if(!done.await(3,TimeUnit.SECONDS)) return false; }
+        catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); return false; }
+        return accepted.get();
     }
     private static void deliver(Consumer<Bundle> callback,Bundle reply) {
         new Handler(Looper.getMainLooper()).post(()->callback.accept(reply));

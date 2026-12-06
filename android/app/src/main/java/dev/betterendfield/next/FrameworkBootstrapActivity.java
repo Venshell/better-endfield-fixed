@@ -32,7 +32,7 @@ public final class FrameworkBootstrapActivity extends ModuleActivity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // No caller data or configuration is consumed by this exported entry.
+        // Started only by FrameworkBootstrapService. Caller data is ignored.
     }
 
     @Override protected void onResume() {

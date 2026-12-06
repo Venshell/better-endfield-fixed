@@ -40,6 +40,9 @@
             android:name=".MediaScreenActivity"
             android:exported="false"
             android:theme="@style/AppTheme" />
+        <service
+            android:name=".FrameworkBootstrapService"
+            android:exported="true" />
         <activity
             android:name=".FrameworkBootstrapActivity"
             android:screenOrientation="behind"

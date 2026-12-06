@@ -413,6 +413,7 @@ val verifyReleaseEntryPoints by tasks.registering {
             "Ldev/betterendfield/next/ModuleApplication;",
             "Ldev/betterendfield/next/MainActivity;",
             "Ldev/betterendfield/next/BemInstallActivity;",
+            "Ldev/betterendfield/next/FrameworkBootstrapService;",
             // The overlay's settings channel. The framework instantiates this
             // one by name from the game process' call(), so a renamed provider
             // is not a shrinking win but a ClassNotFoundException at the point
