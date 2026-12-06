@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -116,41 +117,60 @@ final class OverlaySettingsClient {
     private static boolean bootstrap(Context app,Activity activity) {
         if(!foreground(activity)) return false;
         AtomicBoolean accepted=new AtomicBoolean();
+        AtomicBoolean released=new AtomicBoolean();
+        AtomicReference<ServiceConnection> connection=new AtomicReference<>();
         CountDownLatch done=new CountDownLatch(1);
         new Handler(Looper.getMainLooper()).post(()->{
             if(!foreground(activity)) { done.countDown(); return; }
-            AtomicBoolean released=new AtomicBoolean();
-            ServiceConnection connection=new ServiceConnection() {
+            ServiceConnection link=new ServiceConnection() {
                 private void finish(boolean ok) {
-                    if(!released.compareAndSet(false,true)) return;
-                    accepted.set(ok);
+                    synchronized(released) {
+                        if(!released.compareAndSet(false,true)) return;
+                        accepted.set(ok);
+                    }
                     try { app.unbindService(this); } catch(RuntimeException ignored) {}
                     done.countDown();
                 }
                 @Override public void onServiceConnected(ComponentName name,IBinder service) {
                     boolean started=false;
-                    try { started=IFrameworkBootstrap.Stub.asInterface(service).resume(); }
-                    catch(RemoteException error) { started=false; }
-                    finish(started);
+                    synchronized(released) {
+                        if(released.get()) return;
+                        try { started=IFrameworkBootstrap.Stub.asInterface(service).resume(); }
+                        catch(RemoteException error) { started=false; }
+                        if(!released.compareAndSet(false,true)) return;
+                        accepted.set(started);
+                    }
+                    try { app.unbindService(this); } catch(RuntimeException ignored) {}
+                    done.countDown();
                 }
                 @Override public void onServiceDisconnected(ComponentName name) { finish(false); }
                 @Override public void onNullBinding(ComponentName name) { finish(false); }
                 @Override public void onBindingDied(ComponentName name) { finish(false); }
             };
+            connection.set(link);
             try {
                 int flags=Context.BIND_AUTO_CREATE;
                 if(Build.VERSION.SDK_INT>=34) flags|=Context.BIND_ALLOW_ACTIVITY_STARTS;
                 Intent intent=new Intent().setClassName(RuntimeBootstrap.MODULE_PACKAGE,
                         RuntimeBootstrap.MODULE_PACKAGE+".FrameworkBootstrapService");
-                if(!app.bindService(intent,connection,flags)) done.countDown();
+                if(!app.bindService(intent,link,flags)) done.countDown();
             } catch(RuntimeException unavailable) {
                 android.util.Log.w("BetterEndfield.Overlay","framework bootstrap unavailable");
                 done.countDown();
             }
         });
-        try { if(!done.await(3,TimeUnit.SECONDS)) return false; }
-        catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); return false; }
-        return accepted.get();
+        boolean finished;
+        try { finished=done.await(3,TimeUnit.SECONDS); }
+        catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); finished=false; }
+        if(finished) return accepted.get();
+        boolean cancelled;
+        synchronized(released) { cancelled=released.compareAndSet(false,true); }
+        if(cancelled) new Handler(Looper.getMainLooper()).post(()->{
+            ServiceConnection link=connection.get();
+            if(link==null) return;
+            try { app.unbindService(link); } catch(RuntimeException ignored) {}
+        });
+        return !cancelled && accepted.get();
     }
     private static void deliver(Consumer<Bundle> callback,Bundle reply) {
         new Handler(Looper.getMainLooper()).post(()->callback.accept(reply));

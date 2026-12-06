@@ -29,7 +29,10 @@ public final class FrameworkBootstrapService extends Service {
     };
 
     @Override public IBinder onBind(Intent intent) {
-        return allowed() ? binder : null;
+        // onBind runs on the service main thread, outside the client's Binder
+        // transaction, so getCallingUid() here is this process. The game check
+        // belongs in resume(), which is the client transaction.
+        return binder;
     }
 
     private boolean allowed() {
