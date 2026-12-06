@@ -256,7 +256,7 @@ pwsh -File .\scripts\BuildInstaller.ps1
 
 原生构建入口是 `native/CMakeLists.txt`。MinHook 只由 Host 链接，模块不得自行初始化或卸载 Hook 引擎。
 
-Android debug APK 由 `.github/workflows/android-build.yml` 在 GitHub Actions 上构建，推送与拉取请求触发，产物为 `better-endfield-debug-apk`。环境为 JDK 21、`platforms;android-37.0`、build-tools 36.0.0、NDK 27.2.12479018 与 CMake 3.22.1；构建前从 BepInEx/Dobby v1.0.5 取源码（该依赖不入库），并去掉其 `example/` 子目录——它需要 Better Endfield 已停用的 `DobbyInstrument`、`DobbySymbolResolver`。
+Android debug APK 由 `.github/workflows/android-build.yml` 在 GitHub Actions 上构建，推送与拉取请求触发，产物为 `better-endfield-debug-apk`。环境为 JDK 21、`platforms;android-37.0`、build-tools 36.0.0、NDK 27.2.12479018 与 CMake 3.22.1；构建前由 `tools/android-toolchain/fetch_dobby.sh` 取 BepInEx/Dobby 的固定提交 `888d971214900374edbca6206fad6ded8a2c1311` 并核对归档 SHA-256（该依赖不入库），再去掉其 `example/` 子目录——它需要 Better Endfield 已停用的 `DobbyInstrument`、`DobbySymbolResolver`。
 
 ## 配置
 
@@ -350,7 +350,7 @@ AGP 9 内置 Kotlin：只 apply Compose 编译器插件（`org.jetbrains.kotlin.
 | Alias | `bemdebug` | `bemrelease` |
 | 证书 SHA-256 | `4E:DD:10:B9:8A:C4:A2:39:A7:8B:64:93:15:09:A4:3F:A0:F3:28:FA:77:EF:B8:D4:3D:37:E5:73:58:FA:82:6F` | `8C:D6:FD:C1:50:38:53:0E:10:16:68:AB:4B:3C:CD:00:30:AE:88:AE:37:15:3E:6D:66:AA:45:93:0C:7B:8E:FD` |
 
-均为 PKCS12 + RSA 2048 + SHA256withRSA。debug 身份入库，保证连续 debug 包可原位覆盖；release 身份只进 CI（三个 Secret 物化），本仓库是公开的，持有 release 密钥即可签名覆盖安装。`v3.3.20`、`v3.3.21`、`v3.3.22-alpha.1` 之前是 CI 临时密钥，跨这些版本升级需卸载重装（备份数据）。
+均为 PKCS12 + RSA 2048 + SHA256withRSA。debug 身份入库，保证连续 debug 包可原位覆盖；它是公开的，不能用于 GitHub Release 或任何公开分发。release 身份只进 CI（三个 Secret 物化），本仓库是公开的，持有 release 密钥即可签名覆盖安装。发行签名检查会拒绝调试密钥库、调试别名和调试口令。`v3.3.20`、`v3.3.21`、`v3.3.22-alpha.1` 之前是 CI 临时密钥，跨这些版本升级需卸载重装（备份数据）。
 
 ### 限制
 

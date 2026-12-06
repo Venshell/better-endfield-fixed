@@ -5,7 +5,7 @@
     <string name="media_screen_open">管理媒体屏</string>
     <string name="third_party_eyebrow">THIRD-PARTY MODULES</string>
     <string name="third_party_title">第三方模块</string>
-    <string name="third_party_hint">安装 ZIP 后可启用、排序并打开模块界面。</string>
+    <string name="third_party_hint">安装 ZIP 后可启用、排序并打开模块界面。关闭开关不会把已经载入的原生库从本次游戏进程卸下。</string>
     <string name="third_party_manage">安装 / 管理第三方模块</string>
     <string name="third_party_import">选择模块 ZIP</string>
     <string name="third_party_empty">尚未安装第三方模块。</string>
@@ -15,7 +15,7 @@
     <string name="third_party_up">上移</string>
     <string name="third_party_down">下移</string>
     <string name="third_party_remove">移除</string>
-    <string name="third_party_saved">模块选择已保存。请重新启动游戏。</string>
+    <string name="third_party_saved">模块选择已保存。请重新启动游戏。本次进程里已经载入的原生库会保留到进程结束。</string>
     <string name="third_party_error">第三方模块操作失败：%1$s</string>
     <string name="app_name">Better Endfield</string>
     <string name="xposed_description">Modular Endfield model replacement and per-character voice routing</string>

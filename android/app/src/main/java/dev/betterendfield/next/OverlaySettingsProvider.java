@@ -27,6 +27,21 @@ public final class OverlaySettingsProvider extends ContentProvider {
         String supplied = authorization instanceof String ? (String) authorization : null;
         String expected = OverlayWriteAuthorization.ownerToken();
         String[] packages = app == null ? null : app.getPackageManager().getPackagesForUid(caller);
+        if ("bootstrap".equals(method)) {
+            // The game is in the foreground and asks the module process to resume
+            // FrameworkBootstrapActivity. The activity is not exported. Leaving the
+            // calling identity in place lets the platform attribute this start to
+            // the foreground game instead of a background module process.
+            if (app == null || arg != null || (extras != null && !extras.isEmpty())
+                    || !exactGame(caller, Process.myUid(), packages))
+                throw new SecurityException("Caller cannot open the framework bootstrap");
+            app.startActivity(new android.content.Intent(app, FrameworkBootstrapActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION));
+            Bundle started = new Bundle();
+            started.putBoolean("ok", true);
+            return started;
+        }
         // Provider IPC grants visibility of its calling UID, including previously unknown channel packages.
         if (app == null || !OverlayWritePolicy.callerAllowed(caller, Process.myUid(),
                 packages, supplied, expected)) {
@@ -108,6 +123,12 @@ public final class OverlaySettingsProvider extends ContentProvider {
     private static String diagnosticOperation(String method) {
         return "read_models".equals(method) || "edit_models".equals(method) || "disable_models".equals(method)
                 || "read_fov".equals(method) || "edit_fov".equals(method) ? method : "unknown";
+    }
+    private static boolean exactGame(int caller, int owner, String[] packages) {
+        return caller % 100000 >= 10000 && caller / 100000 == owner / 100000
+                && packages != null && packages.length == 1
+                && ("com.hypergryph.endfield".equals(packages[0])
+                || "com.gryphline.endfield.gp".equals(packages[0]));
     }
     private static String fovState(Context app) {
         return ModuleSettings.isGlobalFovEnabled(app) + ":" + ModuleSettings.getGlobalFieldOfView(app);

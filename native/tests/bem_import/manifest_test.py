@@ -12,7 +12,7 @@ assert activity.get(ANDROID + 'launchMode') == 'singleTop'
 filters = activity.findall('intent-filter')
 views = [f for f in filters if f.find('action').get(ANDROID + 'name') == 'android.intent.action.VIEW']
 sends = [f for f in filters if f.find('action').get(ANDROID + 'name') == 'android.intent.action.SEND']
-assert len(views) == 2 and len(sends) == 1
+assert len(views) == 1 and len(sends) == 1
 for f in filters:
     assert any(c.get(ANDROID + 'name') == 'android.intent.category.DEFAULT' for c in f.findall('category'))
     assert not any(d.get(ANDROID + 'mimeType') in ('*/*', 'application/*') for d in f.findall('data'))
@@ -23,8 +23,8 @@ expected_types = {'application/x-bem', 'application/vnd.betterendfield.bem', 'ap
                   'application/zip', 'application/x-zip-compressed', 'application/x-zip'}
 assert {d.get(ANDROID + 'mimeType') for d in sends[0].findall('data')} == expected_types
 assert {d.get(ANDROID + 'mimeType') for d in views[0].findall('data') if d.get(ANDROID + 'mimeType')} == expected_types
+assert any(d.get(ANDROID + 'mimeType') for d in views[0].findall('data'))
 assert not any(d.get(ANDROID + 'scheme') for d in sends[0].findall('data'))
-assert not any(d.get(ANDROID + 'mimeType') for d in views[1].findall('data'))
 assert {p.get(ANDROID + 'name') for p in manifest.findall('uses-permission')} == {'android.permission.INTERNET'}
 main = next(a for a in manifest.findall('application/activity') if a.get(ANDROID + 'name') == '.MainActivity')
 assert any(c.get(ANDROID+'name') == 'android.intent.category.LAUNCHER' for c in main.findall('intent-filter/category'))

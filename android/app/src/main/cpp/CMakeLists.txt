@@ -158,7 +158,6 @@ add_library(betterendfieldnext_android SHARED
     input_relay.cpp
     core/hook_broker.cpp
     core/log.cpp
-    core/local_music_android.cpp
     core/runtime.cpp
     core/command_pump.cpp
     core/panel_commands.cpp

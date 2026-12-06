@@ -5,6 +5,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.UUID;
@@ -107,6 +108,15 @@ final class ThirdPartyRuntimeMaterializer {
                 } finally { remove(staging); }
             }
             record.put("directory", directory.getAbsolutePath());
+            if (record.optBoolean("enabled", false) && directory.isDirectory()) {
+                File manifestFile = new File(directory, "module.json");
+                if (manifestFile.isFile()) {
+                    JSONObject installed = new JSONObject(read(manifestFile, 1024 * 1024));
+                    JSONObject libraries = installed.optJSONObject("libraries");
+                    String nativePath = libraries == null ? "" : libraries.optString("android-arm64", "");
+                    if (!nativePath.isEmpty()) pinLibraryHash(directory, child(directory, nativePath), record);
+                }
+            }
             } catch (Exception failure) {
                 boolean requested = record.optBoolean("enabled", false);
                 record.put("enabled", false);
@@ -124,6 +134,35 @@ final class ThirdPartyRuntimeMaterializer {
         try { android.system.Os.rename(pending.getAbsolutePath(), destination.getAbsolutePath()); }
         catch (Exception failure) { pending.delete(); throw new IOException("Cannot publish module index", failure); }
         indexPath = destination.getAbsolutePath(); return new Publication(indexPath, publicationId);
+    }
+    private static void pinLibraryHash(File directory, File library, JSONObject record) throws Exception {
+        if (!library.isFile()) throw new IOException("Missing Android module library");
+        String actual = sha256(library);
+        String published = record.optString("library_sha256", "").toLowerCase(Locale.ROOT);
+        if (!published.isEmpty() && !published.equals(actual)) throw new IOException("Native module hash does not match the published package");
+        File sidecar = new File(directory, "library.sha256");
+        if (sidecar.isFile()) {
+            if (!read(sidecar, 80).trim().toLowerCase(Locale.ROOT).equals(actual))
+                throw new IOException("Native module hash does not match the installed generation");
+        } else writeAtomic(sidecar, actual);
+        record.put("library_sha256", actual);
+    }
+    private static String sha256(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[65536]; int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 255));
+        return hex.toString();
+    }
+    private static void writeAtomic(File file, String value) throws IOException {
+        File pending = new File(file.getParentFile(), file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(pending)) {
+            out.write(value.getBytes(StandardCharsets.US_ASCII)); out.getFD().sync();
+        }
+        if (!pending.renameTo(file)) { pending.delete(); throw new IOException("Cannot store native module hash"); }
     }
     private static File child(File root, String path) throws IOException {
         if (path == null || path.isEmpty() || path.startsWith("/") || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0 || path.indexOf('\0') >= 0)

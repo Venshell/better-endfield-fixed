@@ -2,7 +2,6 @@ package dev.betterendfield.next;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
@@ -109,11 +108,9 @@ final class OverlaySettingsClient {
     private static boolean bootstrap(Context app,Activity activity) {
         if(!foreground(activity)) return false;
         try {
-            Intent intent=new Intent().setClassName(RuntimeBootstrap.MODULE_PACKAGE,
-                    RuntimeBootstrap.MODULE_PACKAGE+".FrameworkBootstrapActivity")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            app.startActivity(intent);
-            return true;
+            Bundle reply=app.getContentResolver().call(
+                    Uri.parse("content://"+OverlaySettingsProvider.AUTHORITY),"bootstrap",null,null);
+            return reply!=null && reply.getBoolean("ok");
         } catch(RuntimeException unavailable) {
             android.util.Log.w("BetterEndfield.Overlay","framework bootstrap unavailable");
             return false;

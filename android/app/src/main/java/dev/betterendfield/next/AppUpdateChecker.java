@@ -54,6 +54,7 @@ final class AppUpdateChecker {
             for (int i = 0; i < releases.length() && latest == null; i++) {
                 JSONObject release = releases.getJSONObject(i);
                 if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
+                if (!comparableVersion(release.optString("tag_name", ""))) continue;
                 JSONArray assets = release.optJSONArray("assets");
                 if (assets == null) continue;
                 for (int j = 0; j < assets.length(); j++) {
@@ -76,6 +77,18 @@ final class AppUpdateChecker {
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    /** Three numeric segments at most. Tags such as asset names are skipped, not fatal. */
+    static boolean comparableVersion(String tag) {
+        if (tag == null || tag.isEmpty()) return false;
+        String[] parts = tag.replaceFirst("^[vV]", "").split("[.+-]", -1);
+        if (parts.length == 0 || parts.length > 3) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 18) return false;
+            for (int i = 0; i < part.length(); i++) if (!Character.isDigit(part.charAt(i))) return false;
+        }
+        return true;
     }
 
     static int compareVersions(String left, String right) {

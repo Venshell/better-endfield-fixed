@@ -356,4 +356,6 @@
     <string name="package_texture_converted">Textures: mobile (converted)</string>
     <string name="package_texture_original">Textures: original</string>
     <string name="bem_manager_eyebrow">BEM · PACKAGE MANAGER</string>
+    <string name="third_party_hint">After installing a ZIP you can enable, reorder, and open its page. Turning a module off does not unmap a native library already loaded in this game process.</string>
+    <string name="third_party_saved">Module selection saved. Restart the game. A native library already loaded in this process stays mapped until the process exits.</string>
 </resources>

@@ -45,11 +45,8 @@ public final class RuntimeJournalProvider extends ContentProvider {
         return false;
     }
 
-    private static boolean isGamePackage(String name) {
-        return name != null && (name.equals("com.hypergryph.endfield")
-                || name.startsWith("com.hypergryph.endfield.")
-                || name.equals("com.gryphline.endfield.gp")
-                || name.startsWith("com.gryphline.endfield."));
+    static boolean isGamePackage(String name) {
+        return "com.hypergryph.endfield".equals(name) || "com.gryphline.endfield.gp".equals(name);
     }
 
     static String readLog(android.content.Context context) {

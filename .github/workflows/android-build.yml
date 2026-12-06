@@ -32,18 +32,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Install BEM test dependency
         run: python -m pip install zstandard==0.25.0
       - name: Prepare pinned JVM JSON dependency
-        run: curl -fL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json-20240303.jar"
+        run: |
+          curl -fL https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar -o "$RUNNER_TEMP/json-20240303.jar"
+          echo "3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed  $RUNNER_TEMP/json-20240303.jar" | sha256sum -c -
       - name: Run Android port host gate
         run: python -B tools/AndroidPort/run_host_gate.py --work-dir "${{ runner.temp }}/port-host" --json-jar "$RUNNER_TEMP/json-20240303.jar"
 
@@ -52,10 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
@@ -70,15 +72,8 @@ jobs:
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
-      - name: Fetch Dobby source (gitignored vendored dep)
-        run: |
-          mkdir -p tools/android-toolchain/dobby-1.0.5
-          curl -sfL https://github.com/BepInEx/Dobby/archive/refs/tags/v1.0.5.tar.gz \
-            | tar xz --strip-components=1 -C tools/android-toolchain/dobby-1.0.5
-          # v1.0.5 builds example/ unconditionally; it needs DobbyInstrument /
-          # DobbySymbolResolver which Better-Endfield disables. Drop the example.
-          sed -i '/add_subdirectory(example)/d' tools/android-toolchain/dobby-1.0.5/CMakeLists.txt
-          test -f tools/android-toolchain/dobby-1.0.5/CMakeLists.txt
+      - name: Fetch pinned Dobby source
+        run: sh tools/android-toolchain/fetch_dobby.sh
 
       - name: Fetch verified headwear catalog
         env:
@@ -93,7 +88,7 @@ jobs:
         run: ./gradlew assembleDebug -PheadwearCatalogDir="$HEADWEAR_CATALOG_DIR" --no-daemon --stacktrace
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: better-endfield-debug-apk
           path: build/next/android/gradle/app/outputs/apk/debug/*.apk

@@ -2,11 +2,13 @@ package dev.betterendfield.next;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import android.net.Uri;
 import org.json.*;
 import java.io.*;
-import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.*;
 
@@ -23,10 +25,10 @@ final class ThirdPartyModuleStore {
     }
     static File root(Context context) {return new File(context.getFilesDir(),"third-party");}
     private static JSONObject fresh() throws Exception {
-        int port;try(ServerSocket socket=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {port=socket.getLocalPort();}
         byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);StringBuilder token=new StringBuilder();
         for(byte b:secret) token.append(String.format(Locale.ROOT,"%02x",b&255));
-        return new JSONObject().put("schema",1).put("port",port).put("token",token.toString()).put("modules",new JSONArray());
+        // The schema still records a port. Android does not listen on it; the bridge is an abstract socket.
+        return new JSONObject().put("schema",1).put("port",27531).put("token",token.toString()).put("modules",new JSONArray());
     }
     static synchronized JSONObject index(Context context) throws Exception {
         String source=FrameworkSettings.open(context).getString(KEY,"");
@@ -42,6 +44,7 @@ final class ThirdPartyModuleStore {
             if(!ids.add(id.toLowerCase(Locale.ROOT)) || !generation.matches("[a-f0-9-]{36}") ||
                     !entry.getString("android_remote").equals("tpm-"+generation+".zip") || entry.getLong("archive_bytes")<=0 ||
                     entry.getLong("archive_bytes")>ThirdPartyModulePackage.LIMIT || !(entry.get("enabled") instanceof Boolean)) throw new IOException("模块记录不合法");
+            if(entry.has("library_sha256") && !entry.getString("library_sha256").matches("[a-f0-9]{64}")) throw new IOException("模块哈希不合法");
             entry.getJSONObject("configuration");
             if(!new File(entry.getString("directory")).getCanonicalFile().equals(new File(new File(root(context),"packages"),generation).getCanonicalFile()))
                 throw new IOException("模块目录不属于本机索引");
@@ -102,6 +105,7 @@ final class ThirdPartyModuleStore {
                 while((count=input.read(buffer))!=-1){bytes+=count;if(bytes>ThirdPartyModulePackage.LIMIT)throw new IOException("模块 ZIP 超过 256 MiB");output.write(buffer,0,count);}output.getFD().sync();
             }
             JSONObject manifest=ThirdPartyModulePackage.extract(archive,directory);String id=manifest.getString("id");
+            String librarySha=librarySha(directory,manifest);
             String remote="tpm-"+generation+".zip";
             if(!FrameworkSettings.awaitConnection(()->{})) throw new IOException("等待框架服务连接超时");
             FrameworkSettings.publishThirdParty(archive,remote);
@@ -113,33 +117,118 @@ final class ThirdPartyModuleStore {
                 JSONObject result=new JSONObject().put("id",id).put("generation",generation).put("directory",directory.getCanonicalPath()).put("android_remote",remote)
                     .put("archive_bytes",archive.length()).put("enabled",old!=null && old.getBoolean("enabled") && ThirdPartyModulePackage.supported(manifest))
                     .put("configuration",old!=null?new JSONObject(old.getJSONObject("configuration").toString()):new JSONObject(manifest.optJSONObject("default_configuration")==null?"{}":manifest.getJSONObject("default_configuration").toString()));
+                if(librarySha!=null) result.put("library_sha256",librarySha);
                 if(old!=null) {JSONArray retired=index.optJSONArray("retired_directories");if(retired==null){retired=new JSONArray();index.put("retired_directories",retired);}retired.put(old.getString("directory"));modules.put(position,result);}else modules.put(result);
                 commit(context,previous,index);published=true;return result;
             }
         } finally {if(!published){deleteOwned(directory);archive.delete();FrameworkSettings.removeThirdParty("tpm-"+generation+".zip");}}
     }
     static JSONObject runtime(Context context,String operation,String id,Object payload,String requestId) throws Exception {
+        if(!operation.matches("[a-z]{1,16}")) throw new IOException("模块桥操作不正确");
         JSONObject index=index(context);find(index,id);
-        HttpURLConnection connection=(HttpURLConnection)new URL("http://127.0.0.1:"+index.getInt("port")+"/"+operation).openConnection(Proxy.NO_PROXY);
-        connection.setConnectTimeout(1500);connection.setReadTimeout(1500);connection.setRequestProperty("Authorization","Bearer "+index.getString("token"));
+        String token=index.getString("token");
+        byte[] body=null;
+        String method="GET";
+        if(!operation.equals("status")) {
+            method="POST";
+            JSONObject request=new JSONObject().put("module_id",id);
+            if(operation.equals("send"))request.put("request_id",requestId).put("body",payload==null?JSONObject.NULL:payload);
+            if(operation.equals("configure"))request.put("configuration",payload);
+            body=request.toString().getBytes(StandardCharsets.UTF_8);
+        }
+        LocalSocket socket=new LocalSocket();
         try {
-            if(!operation.equals("status")) {
-                connection.setRequestMethod("POST");connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json");
-                JSONObject request=new JSONObject().put("module_id",id);
-                if(operation.equals("send"))request.put("request_id",requestId).put("body",payload==null?JSONObject.NULL:payload);
-                if(operation.equals("configure"))request.put("configuration",payload);
-                byte[] bytes=request.toString().getBytes(StandardCharsets.UTF_8);connection.setFixedLengthStreamingMode(bytes.length);
-                try(OutputStream output=connection.getOutputStream()){output.write(bytes);}
+            socket.connect(new LocalSocketAddress(bridgeName(token),LocalSocketAddress.Namespace.ABSTRACT));
+            socket.setSoTimeout(1500);
+            OutputStream output=socket.getOutputStream();
+            output.write(httpRequest(method,"/"+operation,token,body));
+            output.flush();
+            byte[] responseBytes=readHttpBody(socket.getInputStream(),1024*1024);
+            JSONObject response=new JSONObject(new String(responseBytes,StandardCharsets.UTF_8));
+            if(!operation.equals("status"))return response;
+            JSONObject result=new JSONObject().put("connected",response.optBoolean("connected",true));JSONArray modules=response.optJSONArray("modules");
+            if(modules!=null)for(int i=0;i<modules.length();++i)if(id.equals(modules.getJSONObject(i).optString("id")))result.put("module",modules.getJSONObject(i));
+            return result;
+        } finally {try{socket.close();}catch(IOException ignored){}}
+    }
+    /** Name of the abstract socket. It is a hash so the bearer token is not the visible name. */
+    static String bridgeName(String token) throws Exception {return "be"+sha256(token.getBytes(StandardCharsets.UTF_8));}
+    private static String librarySha(File directory,JSONObject manifest) throws Exception {
+        JSONObject libraries=manifest.optJSONObject("libraries");
+        if(libraries==null || !libraries.has("android-arm64")) return null;
+        return sha256(ThirdPartyModulePackage.resource(directory,libraries.getString("android-arm64")));
+    }
+    private static String sha256(byte[] input) throws Exception {
+        byte[] digest=MessageDigest.getInstance("SHA-256").digest(input);
+        StringBuilder hex=new StringBuilder(digest.length*2);
+        for(byte value:digest) hex.append(String.format(Locale.ROOT,"%02x",value&255));
+        return hex.toString();
+    }
+    private static String sha256(File file) throws Exception {
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(InputStream input=new FileInputStream(file)) {
+            byte[] buffer=new byte[65536];int count;
+            while((count=input.read(buffer))!=-1) digest.update(buffer,0,count);
+        }
+        byte[] hashed=digest.digest();
+        StringBuilder hex=new StringBuilder(hashed.length*2);
+        for(byte value:hashed) hex.append(String.format(Locale.ROOT,"%02x",value&255));
+        return hex.toString();
+    }
+    private static byte[] httpRequest(String method,String path,String token,byte[] body) {
+        int length=body==null?0:body.length;
+        byte[] head=(method+" "+path+" HTTP/1.1\r\nAuthorization: Bearer "+token+"\r\nContent-Length: "+length+"\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+        if(length==0) return head;
+        byte[] all=new byte[head.length+length];
+        System.arraycopy(head,0,all,0,head.length);System.arraycopy(body,0,all,head.length,length);
+        return all;
+    }
+    private static byte[] readHttpBody(InputStream input,int limit) throws IOException {
+        ByteArrayOutputStream raw=new ByteArrayOutputStream();
+        byte[] buffer=new byte[8192];int headerEnd=-1;
+        while(headerEnd<0) {
+            int count=input.read(buffer);if(count<0) throw new IOException("模块桥响应不完整");
+            if(raw.size()+count>16384) throw new IOException("模块桥响应头过大");
+            raw.write(buffer,0,count);
+            headerEnd=indexOf(raw.toByteArray(),"\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        }
+        byte[] received=raw.toByteArray();
+        int lineEnd=indexOf(received,"\r\n".getBytes(StandardCharsets.US_ASCII));
+        if(lineEnd<12) throw new IOException("模块桥响应不完整");
+        String status=new String(received,0,lineEnd,StandardCharsets.US_ASCII);
+        if(!status.startsWith("HTTP/1.1 200 ")) throw new IOException("游戏模块桥未接受请求");
+        int length=-1;
+        int cursor=lineEnd+2;
+        while(cursor+1<headerEnd) {
+            int next=indexOf(received,"\r\n".getBytes(StandardCharsets.US_ASCII),cursor);
+            if(next<0 || next>headerEnd) break;
+            String header=new String(received,cursor,next-cursor,StandardCharsets.US_ASCII);
+            int colon=header.indexOf(':');
+            if(colon>0 && header.substring(0,colon).trim().equalsIgnoreCase("Content-Length")) {
+                length=Integer.parseInt(header.substring(colon+1).trim());
             }
-            if(connection.getResponseCode()!=200)throw new IOException("游戏模块桥未接受请求");
-            try(InputStream input=connection.getInputStream();ByteArrayOutputStream output=new ByteArrayOutputStream()) {
-                byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1){if(output.size()+count>1024*1024)throw new IOException("模块响应过大");output.write(buffer,0,count);}
-                JSONObject response=new JSONObject(new String(output.toByteArray(),StandardCharsets.UTF_8));
-                if(!operation.equals("status"))return response;
-                JSONObject result=new JSONObject().put("connected",response.optBoolean("connected",true));JSONArray modules=response.optJSONArray("modules");
-                if(modules!=null)for(int i=0;i<modules.length();++i)if(id.equals(modules.getJSONObject(i).optString("id")))result.put("module",modules.getJSONObject(i));
-                return result;
-            }
-        } finally {connection.disconnect();}
+            cursor=next+2;
+        }
+        if(length<0 || length>limit) throw new IOException("模块响应过大");
+        int have=received.length-(headerEnd+4);
+        if(have>length) throw new IOException("模块桥响应不完整");
+        byte[] body=new byte[length];
+        System.arraycopy(received,headerEnd+4,body,0,have);
+        int offset=have;
+        while(offset<length) {
+            int count=input.read(body,offset,length-offset);
+            if(count<0) throw new IOException("模块桥响应不完整");
+            offset+=count;
+        }
+        return body;
+    }
+    private static int indexOf(byte[] data,byte[] needle) {return indexOf(data,needle,0);}
+    private static int indexOf(byte[] data,byte[] needle,int from) {
+        for(int i=from;i+needle.length<=data.length;++i) {
+            boolean match=true;
+            for(int j=0;j<needle.length;++j) if(data[i+j]!=needle[j]) {match=false;break;}
+            if(match) return i;
+        }
+        return -1;
     }
 }
